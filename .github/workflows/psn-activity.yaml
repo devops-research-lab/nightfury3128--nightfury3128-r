@@ -1,344 +1,38 @@
 name: PlayStation Gaming Activity
-
-on:
-  schedule:
-    - cron: '0 */4 * * *'  # Runs every 4 hours
-  workflow_dispatch:
-  push:
-    branches: [ main ]
-
 permissions:
   contents: write
-
 jobs:
   update-psn-activity:
     runs-on: ubuntu-latest
     name: Update PlayStation Gaming Activity
     steps:
-      - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '18'
+    - name: Install PSN API dependencies
+      run: 'npm init -y
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '18'
+        npm install psn-api axios dotenv
 
-      - name: Install PSN API dependencies
-        run: |
-          npm init -y
-          npm install psn-api axios dotenv
+        '
+    - name: Fetch PSN Gaming Data
+      id: psn_data
+      env:
+        PSN_ACCESS: ${{ secrets.PSN_ACCESS }}
+      run: "cat > fetch_psn_data.js << 'EOF'\nconst { exchangeNpssoForCode, exchangeCodeForAccessToken, getUserTitles, getProfileFromUserName, getUserTrophyGroupEarningsForTitle } = require('psn-api');\n\nasync function fetchPSNData() {\n  try {\n    // Get NPSSO token from GitHub secret\n    const psnAccessSecret = process.env.PSN_ACCESS;\n    \n    if (!psnAccessSecret) {\n      throw new Error('PSN_ACCESS secret not configured');\n    }\n    \n    // Parse the JSON secret\n    let npssoData;\n    try {\n      npssoData = JSON.parse(psnAccessSecret);\n    } catch (error) {\n      throw new Error('Invalid PSN_ACCESS JSON format');\n    }\n    \n    const npssoToken = npssoData.npsso;\n    if (!npssoToken) {\n      throw new Error('No NPSSO token found in PSN_ACCESS secret');\n    }\n    \n    console.log('� Using NPSSO token for authentication');\n    \n    // Exchange NPSSO for authorization code\n    const accessCode = await exchangeNpssoForCode(npssoToken);\n    console.log('✅ Got access code from NPSSO');\n    \n    // Exchange code for access token\n    const authorization = await exchangeCodeForAccessToken(accessCode);\n    console.log('✅ Got access token');\n    \n    // Get user profile (using 'me' for authenticated user)\n    const profile = await getProfileFromUserName(authorization, 'me');\n    console.log('✅ Got user profile:', profile.onlineId);\n    \n    // Get recent games\n    const titles = await getUserTitles(authorization, 'me', { limit: 10 });\n    console.log('✅ Got user titles:', titles.trophyTitles?.length || 0, 'games');\n    \n    const gamesData = [];\n    const recentTrophies = [];\n    \n    if (titles.trophyTitles) {\n      for (const title of titles.trophyTitles.slice(0, 5)) {\n        gamesData.push({\n          name: title.trophyTitleName,\n          platform: title.trophyTitlePlatform,\n          progress: title.progress || 0,\n          lastPlayedDateTime: title.lastUpdatedDateTime,\n          earnedTrophies: title.earnedTrophies\n        });\n        \n        // Get recent trophies for this game\n        try {\n          if (title.npCommunicationId) {\n            const trophyGroups = await getUserTrophyGroupEarningsForTitle(\n              authorization, \n              'me', \n              title.npCommunicationId, \n              title.trophyTitlePlatform,\n              { npServiceName: title.npServiceName }\n            );\n            \n            if (trophyGroups.trophyGroups) {\n              trophyGroups.trophyGroups.forEach(group => {\n                if (group.lastUpdatedDateTime) {\n                  recentTrophies.push({\n                    gameName: title.trophyTitleName,\n                    groupName: group.trophyGroupName || 'Base Game',\n                    earnedTrophies: group.earnedTrophies,\n                    lastUpdated: group.lastUpdatedDateTime\n                  });\n                }\n              });\n            }\n          }\n        } catch (error) {\n          console.log(`⚠️ Could not fetch trophies for ${title.trophyTitleName}:`, error.message);\n        }\n      }\n    }\n    \n    return {\n      profile: {\n        onlineId: profile.onlineId,\n        level: profile.trophySummary?.level || 1,\n        totalTrophies: (profile.trophySummary?.earnedTrophies?.bronze || 0) + \n                     (profile.trophySummary?.earnedTrophies?.silver || 0) + \n                     (profile.trophySummary?.earnedTrophies?.gold || 0) + \n                     (profile.trophySummary?.earnedTrophies?.platinum || 0),\n        trophyBreakdown: profile.trophySummary?.earnedTrophies || {\n          bronze: 0, silver: 0, gold: 0, platinum: 0\n        }\n      },\n      games: gamesData,\n      recentTrophies: recentTrophies.sort((a, b) => \n        new Date(b.lastUpdated) - new Date(a.lastUpdated)\n      ).slice(0, 5)\n    };\n    \n  } catch (error) {\n    console.log('❌ Error fetching PSN data:', error.message);\n    throw error;\n  }\n}\n\n\nfunction formatTimeAgo(dateString) {\n  const now = new Date();\n  const date = new Date(dateString);\n  const diffMs = now - date;\n  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));\n  \n  if (diffDays === 0) return 'today';\n  if (diffDays === 1) return '1 day ago';\n  return `${diffDays} days ago`;\n}\n\nfunction getTrophyIcon(trophyType) {\n  const icons = {\n    platinum: '\U0001F48E',\n    gold: '\U0001F947',\n    silver: '\U0001F948', \n    bronze: '\U0001F949'\n  };\n  return icons[trophyType] || '\U0001F3C6';\n}\n\nfunction getGameEmoji(gameName) {\n  const gameEmojis = {\n    'spider-man': '\U0001F577️',\n    'fifa': '⚽',\n    'call of duty': '\U0001F52B',\n    'god of war': '⚔️',\n    'horizon': '\U0001F3F9',\n    'last of us': '\U0001F9DF',\n    'uncharted': '\U0001F5FA️',\n    'gran turismo': '\U0001F3CE️',\n    'destiny': '\U0001F680',\n    'assassin': '\U0001F5E1️'\n  };\n  \n  const lowerName = gameName.toLowerCase();\n  for (const [key, emoji] of Object.entries(gameEmojis)) {\n    if (lowerName.includes(key)) return emoji;\n  }\n  return '\U0001F3AE';\n}\n\nasync function main() {\n  const data = await fetchPSNData();\n  const timestamp = new Date().toLocaleString('en-US', {\n    timeZone: 'UTC',\n    year: 'numeric',\n    month: 'long', \n    day: 'numeric',\n    hour: 'numeric',\n    minute: '2-digit',\n    hour12: true\n  }) + ' UTC';\n  \n  let output = `\U0001F3AE **Currently Playing:**\\n`;\n  \n  data.games.forEach(game => {\n    const emoji = getGameEmoji(game.name);\n    const timeAgo = formatTimeAgo(game.lastPlayedDateTime);\n    output += `- ${game.name} ${emoji} | Last Played: ${timeAgo}\\n`;\n  });\n  \n  output += `\\n*Last updated: ${timestamp}*`;\n  \n  console.log('PSN_OUTPUT<<EOF');\n  console.log(output);\n  console.log('EOF');\n}\n\nmain().catch(error => {\n  console.error('❌ PSN workflow failed:', error.message);\n  process.exit(1);\n});\nEOF\n\n# Run the script and capture output\nif node fetch_psn_data.js > psn_output.txt 2>&1; then\n  echo \"✅ PSN script executed successfully\"\nelse\n  echo \"❌ Failed to fetch PSN data\"\n  cat psn_output.txt\n  exit 1\nfi\n\n# Extract the output\nif grep -q \"PSN_OUTPUT<<EOF\" psn_output.txt; then\n  sed -n '/PSN_OUTPUT<<EOF/,/EOF/p' psn_output.txt | sed '1d;$d' > psn_data.txt\n  echo \"✅ PSN data extracted successfully\"\nelse\n  echo \"❌ No PSN data found in output\"\n  cat psn_output.txt\n  exit 1\nfi\n"
+    - name: Update README with PSN Data
+      run: "# Use Python for reliable text replacement\npython3 << 'PYTHON_SCRIPT'\nimport re\n\n# Read current README\nwith open('README.md', 'r', encoding='utf-8') as f:\n    content = f.read()\n\n# Read PSN data\nwith open('psn_data.txt', 'r', encoding='utf-8') as f:\n    psn_content = f.read().strip()\n\n# Replace content between PSN markers\npattern = r'(<!--PSN_ACTIVITY:start-->).*?(<!--PSN_ACTIVITY:end-->)'\nreplacement = r'\\1\\n' + psn_content + r'\\n\\2'\n\nupdated_content = re.sub(pattern, replacement, content, flags=re.DOTALL)\n\n# Write back to README\nwith open('README.md', 'w', encoding='utf-8') as f:\n    f.write(updated_content)\n\nprint(\"✅ PlayStation gaming activity updated successfully\")\nPYTHON_SCRIPT\n"
+    - name: Update workflow status badge
+      run: "# Update the PSN level and trophy badges in the static section\npython3 << 'PYTHON_SCRIPT'\nimport re\n\n# Extract data from the updated content for badges\nwith open('README.md', 'r', encoding='utf-8') as f:\n    content = f.read()\n\n# Extract level and trophy count from the updated content\nlevel_match = re.search(r'PSN Level: \U0001F3AF Level (\\d+)', content)\ntrophy_match = re.search(r'\U0001F3C6 Total: (\\d+)', content)\n\nif level_match and trophy_match:\n    level = level_match.group(1)\n    trophies = trophy_match.group(1)\n    \n    # Update the badge section\n    content = re.sub(\n        r'<img src=\"https://img\\.shields\\.io/badge/PSN%20Level-\\d+-blue\\?style=for-the-badge&logo=playstation\" alt=\"PSN Level\" />',\n        f'<img src=\"https://img.shields.io/badge/PSN%20Level-{level}-blue?style=for-the-badge&logo=playstation\" alt=\"PSN Level\" />',\n        content\n    )\n    \n    content = re.sub(\n        r'<img src=\"https://img\\.shields\\.io/badge/Trophies-\\d+-gold\\?style=for-the-badge&logo=playstation\" alt=\"Total Trophies\" />',\n        f'<img src=\"https://img.shields.io/badge/Trophies-{trophies}-gold?style=for-the-badge&logo=playstation\" alt=\"Total Trophies\" />',\n        content\n    )\n    \n    with open('README.md', 'w', encoding='utf-8') as f:\n        f.write(content)\n    \n    print(\"✅ PlayStation badges updated\")\nPYTHON_SCRIPT\n"
+    - name: Commit changes
+      run: "git config --local user.email \"action@github.com\"\ngit config --local user.name \"PlayStation Bot\"\ngit add README.md\nif git diff --staged --quiet; then\n  echo \"No PSN activity changes to commit\"\nelse\n  git commit -m \"\U0001F3AE Update PlayStation gaming activity [skip ci]\"\n  \n  # Handle potential push conflicts with retries\n  MAX_RETRIES=3\n  RETRY_COUNT=0\n  \n  while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do\n    if git push; then\n      echo \"✅ Successfully pushed PSN activity update\"\n      break\n    else\n      echo \"⚠️ Push failed, attempting to pull and retry (attempt $((RETRY_COUNT + 1))/$MAX_RETRIES)\"\n      RETRY_COUNT=$((RETRY_COUNT + 1))\n      \n      # Pull latest changes and rebase our commit\n      git pull --rebase origin main\n      \n      # If this is the last retry, fail\n      if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then\n        echo \"❌ Failed to push after $MAX_RETRIES attempts\"\n        exit 1\n      fi\n      \n      # Wait a bit before retrying to avoid rapid succession\n      sleep 5\n    fi\n  done\nfi\n"
+    - name: Cleanup
+      run: 'rm -f fetch_psn_data.js psn_output.txt psn_data.txt package.json package-lock.json
 
-      - name: Fetch PSN Gaming Data
-        id: psn_data
-        env:
-          PSN_ACCESS: ${{ secrets.PSN_ACCESS }}
-        run: |
-          cat > fetch_psn_data.js << 'EOF'
-          const { exchangeNpssoForCode, exchangeCodeForAccessToken, getUserTitles, getProfileFromUserName, getUserTrophyGroupEarningsForTitle } = require('psn-api');
-          
-          async function fetchPSNData() {
-            try {
-              // Get NPSSO token from GitHub secret
-              const psnAccessSecret = process.env.PSN_ACCESS;
-              
-              if (!psnAccessSecret) {
-                throw new Error('PSN_ACCESS secret not configured');
-              }
-              
-              // Parse the JSON secret
-              let npssoData;
-              try {
-                npssoData = JSON.parse(psnAccessSecret);
-              } catch (error) {
-                throw new Error('Invalid PSN_ACCESS JSON format');
-              }
-              
-              const npssoToken = npssoData.npsso;
-              if (!npssoToken) {
-                throw new Error('No NPSSO token found in PSN_ACCESS secret');
-              }
-              
-              console.log('� Using NPSSO token for authentication');
-              
-              // Exchange NPSSO for authorization code
-              const accessCode = await exchangeNpssoForCode(npssoToken);
-              console.log('✅ Got access code from NPSSO');
-              
-              // Exchange code for access token
-              const authorization = await exchangeCodeForAccessToken(accessCode);
-              console.log('✅ Got access token');
-              
-              // Get user profile (using 'me' for authenticated user)
-              const profile = await getProfileFromUserName(authorization, 'me');
-              console.log('✅ Got user profile:', profile.onlineId);
-              
-              // Get recent games
-              const titles = await getUserTitles(authorization, 'me', { limit: 10 });
-              console.log('✅ Got user titles:', titles.trophyTitles?.length || 0, 'games');
-              
-              const gamesData = [];
-              const recentTrophies = [];
-              
-              if (titles.trophyTitles) {
-                for (const title of titles.trophyTitles.slice(0, 5)) {
-                  gamesData.push({
-                    name: title.trophyTitleName,
-                    platform: title.trophyTitlePlatform,
-                    progress: title.progress || 0,
-                    lastPlayedDateTime: title.lastUpdatedDateTime,
-                    earnedTrophies: title.earnedTrophies
-                  });
-                  
-                  // Get recent trophies for this game
-                  try {
-                    if (title.npCommunicationId) {
-                      const trophyGroups = await getUserTrophyGroupEarningsForTitle(
-                        authorization, 
-                        'me', 
-                        title.npCommunicationId, 
-                        title.trophyTitlePlatform,
-                        { npServiceName: title.npServiceName }
-                      );
-                      
-                      if (trophyGroups.trophyGroups) {
-                        trophyGroups.trophyGroups.forEach(group => {
-                          if (group.lastUpdatedDateTime) {
-                            recentTrophies.push({
-                              gameName: title.trophyTitleName,
-                              groupName: group.trophyGroupName || 'Base Game',
-                              earnedTrophies: group.earnedTrophies,
-                              lastUpdated: group.lastUpdatedDateTime
-                            });
-                          }
-                        });
-                      }
-                    }
-                  } catch (error) {
-                    console.log(`⚠️ Could not fetch trophies for ${title.trophyTitleName}:`, error.message);
-                  }
-                }
-              }
-              
-              return {
-                profile: {
-                  onlineId: profile.onlineId,
-                  level: profile.trophySummary?.level || 1,
-                  totalTrophies: (profile.trophySummary?.earnedTrophies?.bronze || 0) + 
-                               (profile.trophySummary?.earnedTrophies?.silver || 0) + 
-                               (profile.trophySummary?.earnedTrophies?.gold || 0) + 
-                               (profile.trophySummary?.earnedTrophies?.platinum || 0),
-                  trophyBreakdown: profile.trophySummary?.earnedTrophies || {
-                    bronze: 0, silver: 0, gold: 0, platinum: 0
-                  }
-                },
-                games: gamesData,
-                recentTrophies: recentTrophies.sort((a, b) => 
-                  new Date(b.lastUpdated) - new Date(a.lastUpdated)
-                ).slice(0, 5)
-              };
-              
-            } catch (error) {
-              console.log('❌ Error fetching PSN data:', error.message);
-              throw error;
-            }
-          }
-          
-          
-          function formatTimeAgo(dateString) {
-            const now = new Date();
-            const date = new Date(dateString);
-            const diffMs = now - date;
-            const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-            
-            if (diffDays === 0) return 'today';
-            if (diffDays === 1) return '1 day ago';
-            return `${diffDays} days ago`;
-          }
-          
-          function getTrophyIcon(trophyType) {
-            const icons = {
-              platinum: '💎',
-              gold: '🥇',
-              silver: '🥈', 
-              bronze: '🥉'
-            };
-            return icons[trophyType] || '🏆';
-          }
-          
-          function getGameEmoji(gameName) {
-            const gameEmojis = {
-              'spider-man': '🕷️',
-              'fifa': '⚽',
-              'call of duty': '🔫',
-              'god of war': '⚔️',
-              'horizon': '🏹',
-              'last of us': '🧟',
-              'uncharted': '🗺️',
-              'gran turismo': '🏎️',
-              'destiny': '🚀',
-              'assassin': '🗡️'
-            };
-            
-            const lowerName = gameName.toLowerCase();
-            for (const [key, emoji] of Object.entries(gameEmojis)) {
-              if (lowerName.includes(key)) return emoji;
-            }
-            return '🎮';
-          }
-          
-          async function main() {
-            const data = await fetchPSNData();
-            const timestamp = new Date().toLocaleString('en-US', {
-              timeZone: 'UTC',
-              year: 'numeric',
-              month: 'long', 
-              day: 'numeric',
-              hour: 'numeric',
-              minute: '2-digit',
-              hour12: true
-            }) + ' UTC';
-            
-            let output = `🎮 **Currently Playing:**\n`;
-            
-            data.games.forEach(game => {
-              const emoji = getGameEmoji(game.name);
-              const timeAgo = formatTimeAgo(game.lastPlayedDateTime);
-              output += `- ${game.name} ${emoji} | Last Played: ${timeAgo}\n`;
-            });
-            
-            output += `\n*Last updated: ${timestamp}*`;
-            
-            console.log('PSN_OUTPUT<<EOF');
-            console.log(output);
-            console.log('EOF');
-          }
-          
-          main().catch(error => {
-            console.error('❌ PSN workflow failed:', error.message);
-            process.exit(1);
-          });
-          EOF
-          
-          # Run the script and capture output
-          if node fetch_psn_data.js > psn_output.txt 2>&1; then
-            echo "✅ PSN script executed successfully"
-          else
-            echo "❌ Failed to fetch PSN data"
-            cat psn_output.txt
-            exit 1
-          fi
-          
-          # Extract the output
-          if grep -q "PSN_OUTPUT<<EOF" psn_output.txt; then
-            sed -n '/PSN_OUTPUT<<EOF/,/EOF/p' psn_output.txt | sed '1d;$d' > psn_data.txt
-            echo "✅ PSN data extracted successfully"
-          else
-            echo "❌ No PSN data found in output"
-            cat psn_output.txt
-            exit 1
-          fi
+        rm -rf node_modules
 
-      - name: Update README with PSN Data
-        run: |
-          # Use Python for reliable text replacement
-          python3 << 'PYTHON_SCRIPT'
-          import re
-          
-          # Read current README
-          with open('README.md', 'r', encoding='utf-8') as f:
-              content = f.read()
-          
-          # Read PSN data
-          with open('psn_data.txt', 'r', encoding='utf-8') as f:
-              psn_content = f.read().strip()
-          
-          # Replace content between PSN markers
-          pattern = r'(<!--PSN_ACTIVITY:start-->).*?(<!--PSN_ACTIVITY:end-->)'
-          replacement = r'\1\n' + psn_content + r'\n\2'
-          
-          updated_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
-          
-          # Write back to README
-          with open('README.md', 'w', encoding='utf-8') as f:
-              f.write(updated_content)
-          
-          print("✅ PlayStation gaming activity updated successfully")
-          PYTHON_SCRIPT
-
-      - name: Update workflow status badge
-        run: |
-          # Update the PSN level and trophy badges in the static section
-          python3 << 'PYTHON_SCRIPT'
-          import re
-          
-          # Extract data from the updated content for badges
-          with open('README.md', 'r', encoding='utf-8') as f:
-              content = f.read()
-          
-          # Extract level and trophy count from the updated content
-          level_match = re.search(r'PSN Level: 🎯 Level (\d+)', content)
-          trophy_match = re.search(r'🏆 Total: (\d+)', content)
-          
-          if level_match and trophy_match:
-              level = level_match.group(1)
-              trophies = trophy_match.group(1)
-              
-              # Update the badge section
-              content = re.sub(
-                  r'<img src="https://img\.shields\.io/badge/PSN%20Level-\d+-blue\?style=for-the-badge&logo=playstation" alt="PSN Level" />',
-                  f'<img src="https://img.shields.io/badge/PSN%20Level-{level}-blue?style=for-the-badge&logo=playstation" alt="PSN Level" />',
-                  content
-              )
-              
-              content = re.sub(
-                  r'<img src="https://img\.shields\.io/badge/Trophies-\d+-gold\?style=for-the-badge&logo=playstation" alt="Total Trophies" />',
-                  f'<img src="https://img.shields.io/badge/Trophies-{trophies}-gold?style=for-the-badge&logo=playstation" alt="Total Trophies" />',
-                  content
-              )
-              
-              with open('README.md', 'w', encoding='utf-8') as f:
-                  f.write(content)
-              
-              print("✅ PlayStation badges updated")
-          PYTHON_SCRIPT
-
-      - name: Commit changes
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "PlayStation Bot"
-          git add README.md
-          if git diff --staged --quiet; then
-            echo "No PSN activity changes to commit"
-          else
-            git commit -m "🎮 Update PlayStation gaming activity [skip ci]"
-            
-            # Handle potential push conflicts with retries
-            MAX_RETRIES=3
-            RETRY_COUNT=0
-            
-            while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-              if git push; then
-                echo "✅ Successfully pushed PSN activity update"
-                break
-              else
-                echo "⚠️ Push failed, attempting to pull and retry (attempt $((RETRY_COUNT + 1))/$MAX_RETRIES)"
-                RETRY_COUNT=$((RETRY_COUNT + 1))
-                
-                # Pull latest changes and rebase our commit
-                git pull --rebase origin main
-                
-                # If this is the last retry, fail
-                if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-                  echo "❌ Failed to push after $MAX_RETRIES attempts"
-                  exit 1
-                fi
-                
-                # Wait a bit before retrying to avoid rapid succession
-                sleep 5
-              fi
-            done
-          fi
-
-      - name: Cleanup
-        run: |
-          rm -f fetch_psn_data.js psn_output.txt psn_data.txt package.json package-lock.json
-          rm -rf node_modules
+        '
+'on':
+  workflow_dispatch: null
